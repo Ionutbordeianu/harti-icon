@@ -1003,7 +1003,7 @@ def verify_native(ref, t, h):
          "longitude": ",".join("%.4f" % VERIF_API[n][1] for n in names),
          "elevation": ",".join("nan" for _ in names), "hourly": "temperature_2m,pressure_msl",
          "models": C["api_model"], "run": ref.strftime("%Y-%m-%dT%H:%M"), "timezone": "GMT",
-         "start_hour": t.strftime("%Y-%m-%dT%H:%M"), "end_hour": t.strftime("%Y-%m-%dT%H:%M")}
+         "forecast_hours": str(h + 1)}       # Single Runs API nu acceptă start_hour/end_hour
     api = "https://single-runs-api.open-meteo.com/v1/forecast?" + "&".join("%s=%s" % kv for kv in q.items())
     try:
         res = json.loads(http(api))
@@ -1013,10 +1013,21 @@ def verify_native(ref, t, h):
     if isinstance(res, dict):
         res = [res]
     bad = 0
+    want = t.strftime("%Y-%m-%dT%H:%M")
     for n, r in zip(names, res):
-        ta, pa = r["hourly"]["temperature_2m"][0], r["hourly"]["pressure_msl"][0]
+        hh = r["hourly"]
+        if want not in hh["time"]:
+            raise RuntimeError("Open-Meteo nu are ora %s pentru rularea %s" % (want, ref))
+        q_ = hh["time"].index(want)
+        ta, pa = hh["temperature_2m"][q_], hh["pressure_msl"][q_]
+        # API-ul întoarce și coordonatele celulei folosite: verificăm întâi că aceeași celulă există la noi
+        kc = g.nearest(r["latitude"], r["longitude"], n=1)[0]
+        dcell = max(abs(g.lat[kc] - r["latitude"]), abs(g.lon[kc] - r["longitude"]))
+        if dcell > 0.002:
+            log.info("verificare grilă nativă %s: celula Open-Meteo %.5f°N %.5f°E nu are pereche la noi (%.4f°)",
+                     n, r["latitude"], r["longitude"], dcell)
         best = None
-        for k in g.nearest(*VERIF_API[n], n=4):
+        for k in ([kc] if dcell <= 0.002 else g.nearest(*VERIF_API[n], n=4)):
             tm, pm = float(cell["temperature_2m"][k]), float(cell["pressure_msl"][k])
             pm = pm / 100.0 if pm > 5000 else pm
             d = (abs(tm - ta) + abs(pm - pa)) if ta is not None and pa is not None else 1e9
@@ -1033,14 +1044,14 @@ def verify_native(ref, t, h):
     return True
 
 
-def ext_ok(raw, tr):
+def ext_ok(raw, tr, title=None):
     """verificare de bun-simț pentru primul pas al modelului de continuare (grilă/orientare corecte)"""
     t = raw["temperature_2m"]; p = raw["pressure_msl"]
     p = p / 100.0 if float(np.median(p)) > 5000 else p
     corr = float(np.corrcoef(t.ravel(), tr.zf.ravel())[0, 1])
     ok = -45 < float(t.min()) and float(t.max()) < 50 and float(t.std()) > 0.3 and 930 < float(np.median(p)) < 1070 and corr < 0.2
     log.info("%s: verificare T %.1f…%.1f °C, presiune mediană %.0f hPa, corelație T–relief %.2f -> %s",
-             EXT["title"], float(t.min()), float(t.max()), float(np.median(p)), corr, "bun" if ok else "RESPINS")
+             title or (EXT or {}).get("title", C["title"]), float(t.min()), float(t.max()), float(np.median(p)), corr, "bun" if ok else "RESPINS")
     return ok
 
 
@@ -1095,7 +1106,7 @@ def update(force):
     if C["grid"]["type"] == "native":
         if verify_native(ref, avail[steps[0]][0], steps[0]) is None:
             probe = read_vars(om_url(ref, avail[steps[0]][0], "main"), ["temperature_2m", "pressure_msl"], "main")
-            if not ext_ok(probe, tr):
+            if not ext_ok(probe, tr, C["title"]):
                 raise RuntimeError("câmpurile citite de pe grila nativă nu trec verificarea de bun-simț: nu se publică")
     tmp = DATA + "_nou"
     shutil.rmtree(tmp, ignore_errors=True)
