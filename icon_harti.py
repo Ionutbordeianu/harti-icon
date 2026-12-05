@@ -48,18 +48,22 @@ MODEL = "icon"          # "icon" sau "ecmwf" (setat la instalare, fiecare folder
 
 CFG = {
     "icon": {
-        "title": "ICON-EU", "who": "DWD", "src": "dwd_icon_eu", "native": "7 km", "fine": "2,3 km",
-        "grid": {"type": "regular", "lon0": -23.5, "lat0": 29.5, "d": 0.0625, "nx": 1377, "ny": 657},
+        # din 30.11.2026 DWD publică ICON doar pe grila nativă (triunghiulară); Open-Meteo: dwd_icon_eu_native
+        "title": "ICON-EU", "who": "DWD", "src": "dwd_icon_eu_native", "native": "6,5 km", "fine": "2,3 km",
+        "grid": {"type": "native", "registry": "dwd_icon_eu_native"},
+        "api_model": "icon_eu",
+        # vizibilitatea nu mai există în fluxul DWD v1 (confirmat de Open-Meteo): nu se mai afișează
+        "lipsa": ["vis"],
         "out": (19.0, 42.5, 0.03, 0.021, 367, 334),
         "sigma_m": 5500.0, "ua": True, "ua_step": 3, "readahead": 4096, "workers": 16,
         "surf": ["temperature_2m", "relative_humidity_2m", "wind_u_component_10m", "wind_v_component_10m",
                  "wind_gusts_10m", "pressure_msl", "cloud_cover", "cloud_cover_low", "cloud_cover_mid",
-                 "cloud_cover_high", "cape", "visibility", "freezing_level_height"],
+                 "cloud_cover_high", "cape", "freezing_level_height"],
         "log": "icon_harti.log", "task": "Harti ICON",
         "max_h": 180,
         # după +120 h ICON-EU se oprește: continuăm cu ICON global (aceeași rulare), pe aceeași grilă fină
-        "ext": {"src": "dwd_icon", "from_h": 121, "title": "ICON global", "native": "13 km", "sigma_m": 9000.0,
-                "grid": {"type": "global"}},
+        "ext": {"src": "dwd_icon_global_native", "from_h": 121, "title": "ICON global", "native": "13 km",
+                "sigma_m": 9000.0, "grid": {"type": "native", "registry": "dwd_icon_global_native"}},
     },
     "ecmwf": {
         "title": "ECMWF IFS", "who": "ECMWF", "src": "ecmwf_ifs", "native": "9 km", "fine": "2,3 km",
@@ -96,6 +100,9 @@ UA_SRC = {"t": "temperature", "z": "geopotential_height", "u": "wind_u_component
 STEP = {"t2m": 0.1, "rh2m": 1, "u10": 0.25, "v10": 0.25, "gust": 0.5, "mslp": 0.1,
         "prectot": 0.02, "lssnow": 0.02, "tcc": 5, "lcc": 5, "mcc": 5, "hcc": 5,
         "cape": 10, "vis": 100}
+LIPSA = list(C.get("lipsa", []))          # câmpuri pe care modelul nu le mai dă: nu se scriu și nu se afișează
+for _k in LIPSA:
+    STEP.pop(_k, None)
 if C["ua"]:
     STEP.update({"frz": 50, "thick": 0.5})
 UA_STEP_BY = {"t": 0.2, "z": 5, "u": 0.5, "v": 0.5, "rh": 2}
@@ -283,6 +290,107 @@ class O1280Grid:
         return (n * (1 - self.wlat) + s * self.wlat).astype(np.float32)
 
 
+class NativeGrid:
+    """grila nativă ICON (triunghiuri icosaedrice), cum o publică Open-Meteo din 30.11.2026: valorile sunt un șir
+    de celule în ordinea DWD, iar coordonatele centrelor de celulă sunt în fișierul grid.bin (format LATBAND1,
+    open-meteo/Sources/ReducedLatLon): antet de 64 octeți, benzi de latitudine, director, apoi pentru fiecare
+    punct 16 octeți = direcția (x, y, z float32 pe sfera unitate) + indicele celulei (uint32).
+    Pe grila fină: interpolare liniară în triunghiurile Delaunay ale centrelor de celulă (coordonate baricentrice),
+    analogul biliniarului de pe grila regulată."""
+
+    def __init__(self, registry):
+        import struct
+        from scipy.spatial import Delaunay, cKDTree
+        url = "https://openmeteo.s3.amazonaws.com/data/%s/static/grid.bin" % registry
+        cache = os.path.join(HERE, "grila_%s.npz" % registry)
+        la_min, la_max = OLAT.min() - MARGIN - 0.3, OLAT.max() + MARGIN + 0.3
+        lo_min, lo_max = OLON.min() - MARGIN - 0.4, OLON.max() + MARGIN + 0.4
+        if os.path.exists(cache):
+            z = np.load(cache)
+            self.total = int(z["total"]); idx, lat, lon = z["idx"], z["lat"], z["lon"]
+        else:
+            b = http(url)
+            if b[:8] != b"LATBAND1":
+                raise RuntimeError("%s: nu e un fișier de grilă LATBAND1" % url)
+            ver, count, _bands, _first, stored, buckets = struct.unpack_from("<6I", b, 8)
+            if ver != 1:
+                raise RuntimeError("%s: versiune de grilă necunoscută %d" % (url, ver))
+            diro = 64 + stored * 16
+            pts = (diro + (buckets + 1) * 4 + 15) // 16 * 16
+            if pts + count * 16 + count * 4 != len(b):
+                raise RuntimeError("%s: mărime neașteptată (%d octeți)" % (url, len(b)))
+            rec = np.frombuffer(b, dtype=np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("id", "<u4")]),
+                                count=count, offset=pts)
+            x = rec["x"].astype(np.float64); y = rec["y"].astype(np.float64); zz = rec["z"].astype(np.float64)
+            norm = np.sqrt(x * x + y * y + zz * zz)
+            if np.abs(norm - 1).max() > 1e-4 or np.unique(rec["id"]).size != count or int(rec["id"].max()) != count - 1:
+                raise RuntimeError("%s: grilă invalidă (direcții sau indici)" % url)
+            lat_a = np.degrees(np.arctan2(zz, np.hypot(x, y))); lon_a = np.degrees(np.arctan2(y, x))
+            m = (lat_a >= la_min) & (lat_a <= la_max) & (lon_a >= lo_min) & (lon_a <= lo_max)
+            order = np.argsort(rec["id"][m])
+            idx = rec["id"][m][order].astype(np.int64); lat = lat_a[m][order]; lon = lon_a[m][order]
+            self.total = count
+            np.savez(cache, total=count, idx=idx, lat=lat, lon=lon)
+        if idx.size < 50:
+            raise RuntimeError("%s: prea puține celule în zona României (%d)" % (registry, idx.size))
+        self.idx, self.lat, self.lon = idx, lat, lon
+        k = np.cos(np.radians(0.5 * (la_min + la_max)))
+        P = np.column_stack([lon * k, lat])
+        Q = np.column_stack([GLON.ravel() * k, GLAT.ravel()])
+        tri = Delaunay(P)
+        s = tri.find_simplex(Q)
+        if (s < 0).any():
+            raise RuntimeError("%s: %d puncte ale grilei fine sunt în afara celulelor citite" % (registry, int((s < 0).sum())))
+        T = tri.transform[s]
+        bc = np.einsum("nij,nj->ni", T[:, :2, :], Q - T[:, 2, :])
+        w = np.column_stack([bc, 1 - bc.sum(1)])
+        if w.min() < -1e-6:
+            raise RuntimeError("%s: coordonate baricentrice negative" % registry)
+        self.v = tri.simplices[s]                       # poziții în self.idx, (n, 3)
+        self.w = np.clip(w, 0, 1).astype(np.float32)
+        self.tree = cKDTree(P); self.k = k
+        # citim doar porțiunile din șir care conțin celulele noastre (lipite dacă sunt aproape)
+        runs = []
+        a = b0 = int(idx[0])
+        for c in idx[1:]:
+            c = int(c)
+            if c - b0 > 2048:
+                runs.append((a, b0 + 1)); a = c
+            b0 = c
+        runs.append((a, b0 + 1))
+        self.runs = runs
+        log.info("grila nativă %s: %d celule în total, %d în zonă, citite în %d porțiuni (%d valori)",
+                 registry, self.total, idx.size, len(runs), sum(e - b for b, e in runs))
+
+    def nearest(self, lat, lon, n=1):
+        """pozițiile celor mai apropiate n celule (pentru verificări)"""
+        _, i = self.tree.query([lon * self.k, lat], k=n)
+        return [int(x) for x in np.atleast_1d(i)]
+
+    def cells(self, v):
+        shp = tuple(v.shape)
+        if shp == (self.total,):
+            get = lambda a, b: v[a:b]
+        elif shp == (1, self.total):
+            get = lambda a, b: v[0, a:b]
+        elif shp == (self.total, 1):
+            get = lambda a, b: v[a:b, 0]
+        else:
+            raise RuntimeError("grila nativă are forma %s, așteptam %d celule" % (shp, self.total))
+        out = np.empty(self.idx.size, dtype=np.float32)
+        pos = 0
+        for a, b in self.runs:
+            seg = np.asarray(get(a, b), dtype=np.float32).ravel()
+            sel = self.idx[(self.idx >= a) & (self.idx < b)] - a
+            out[pos:pos + sel.size] = seg[sel]
+            pos += sel.size
+        return out
+
+    def read(self, v):
+        c = np.nan_to_num(self.cells(v))
+        return (c[self.v] * self.w).sum(1).reshape(GLON.shape).astype(np.float32)
+
+
 GRIDS = {}
 _GRID_LOCK = threading.Lock()
 
@@ -300,7 +408,10 @@ def global_grid(shape):
 def grid(src="main", shape=None):
     with _GRID_LOCK:
         if src not in GRIDS:
-            if src == "ext":
+            g = EXT["grid"] if src == "ext" else C["grid"]
+            if g["type"] == "native":
+                GRIDS[src] = NativeGrid(g["registry"])
+            elif src == "ext":
                 GRIDS[src] = global_grid(shape)
             else:
                 GRIDS[src] = RegularGrid(C["grid"]) if C["grid"]["type"] == "regular" else O1280Grid()
@@ -478,8 +589,9 @@ def refine(tr, c, gamma, us, vs):
     tcc = np.clip(c["tcc"] + (lf - lcc) * (1 - other), 0, 100)
     f["lcc"] = lf.astype(np.float32); f["mcc"] = c["mcc"]; f["hcc"] = c["hcc"]
     f["tcc"] = np.maximum(tcc, np.maximum(lf, np.maximum(c["mcc"], c["hcc"]))).astype(np.float32)
-    fog = (rh >= 96) & (lf > lcc)
-    f["vis"] = np.where(fog, c["vis"] * np.clip(1 - (rh - 95) / 5 * 0.9, 0.1, 1), c["vis"]).clip(0, None).astype(np.float32)
+    if "vis" in c:
+        fog = (rh >= 96) & (lf > lcc)
+        f["vis"] = np.where(fog, c["vis"] * np.clip(1 - (rh - 95) / 5 * 0.9, 0.1, 1), c["vis"]).clip(0, None).astype(np.float32)
     return f
 
 
@@ -811,7 +923,7 @@ def at(a, lat, lon):
 
 
 def build_fields(raw, acc, p1, h, tr, first):
-    if raw.get("visibility") is None:
+    if raw.get("visibility") is None and "vis" not in LIPSA:
         raw["visibility"] = np.full_like(raw["temperature_2m"], OPTIONAL["visibility"])
     if raw.get("cape") is None:
         raw["cape"] = np.zeros_like(raw["temperature_2m"])
@@ -826,7 +938,8 @@ def build_fields(raw, acc, p1, h, tr, first):
     c["gust"] = raw["wind_gusts_10m"]
     c["tcc"], c["lcc"], c["mcc"], c["hcc"] = (np.clip(raw[k], 0, 100) for k in
                                               ("cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high"))
-    c["vis"] = np.clip(raw["visibility"], 0, None)
+    if "vis" not in LIPSA:
+        c["vis"] = np.clip(raw["visibility"], 0, None)
     if C["ua"]:
         zm = tr.zm + 2
         g850 = (raw["temperature_850hPa"] - c["t"]) / np.maximum(raw["geopotential_height_850hPa"] - zm, 1)
@@ -866,6 +979,58 @@ def build_fields(raw, acc, p1, h, tr, first):
                      math.hypot(at(c["u"], la, lo), at(c["v"], la, lo)), math.hypot(at(f["u10"], la, lo), at(f["v10"], la, lo)))
         log.info("verificare masă precipitații: model %.3f mm, rafinat %.3f mm (medie pe zonă)", float(P.mean()), float(Pf.mean()))
     return f
+
+
+VERIF_API = {"București": (44.43, 26.10), "Craiova": (44.32, 23.80), "Iași": (47.16, 27.59),
+             "Cluj-Napoca": (46.77, 23.60), "Timișoara": (45.76, 21.23), "Galați": (45.43, 28.05)}
+
+
+def verify_native(ref, t, h):
+    """Verificare independentă a citirii grilei native: valorile celulei celei mai apropiate de 6 orașe, comparate
+    cu ce dă Open-Meteo pentru aceeași rulare (Single Runs API, fără corecția de altitudine). O citire greșită
+    (celule amestecate) ar da diferențe de grade. Open-Meteo poate alege altă celulă dintre cele mai apropiate,
+    de aceea se caută printre cele mai apropiate 4 celule una care dă aceleași valori (rotunjite la 0,1, ca în API:
+    toleranță 0,11 °C și 0,11 hPa). Dacă verificarea pică, rularea nu se publică (rămâne cea veche)."""
+    g = grid("main")
+    url = om_url(ref, t, "main")
+    size, tail = file_tail(url)
+    rd = omfiles.OmFileReader.from_fsspec(RangeFS(size, tail, readahead=C["readahead"]), url)
+    cell = {}
+    for nm in ("temperature_2m", "pressure_msl"):
+        cell[nm] = g.cells(rd.get_child_by_name(nm))
+    names = list(VERIF_API)
+    q = {"latitude": ",".join("%.4f" % VERIF_API[n][0] for n in names),
+         "longitude": ",".join("%.4f" % VERIF_API[n][1] for n in names),
+         "elevation": ",".join("nan" for _ in names), "hourly": "temperature_2m,pressure_msl",
+         "models": C["api_model"], "run": ref.strftime("%Y-%m-%dT%H:%M"), "timezone": "GMT",
+         "start_hour": t.strftime("%Y-%m-%dT%H:%M"), "end_hour": t.strftime("%Y-%m-%dT%H:%M")}
+    api = "https://single-runs-api.open-meteo.com/v1/forecast?" + "&".join("%s=%s" % kv for kv in q.items())
+    try:
+        res = json.loads(http(api))
+    except Exception as e:
+        log.warning("verificarea cu Open-Meteo nu s-a putut face (%s); rămâne verificarea de bun-simț", e)
+        return None
+    if isinstance(res, dict):
+        res = [res]
+    bad = 0
+    for n, r in zip(names, res):
+        ta, pa = r["hourly"]["temperature_2m"][0], r["hourly"]["pressure_msl"][0]
+        best = None
+        for k in g.nearest(*VERIF_API[n], n=4):
+            tm, pm = float(cell["temperature_2m"][k]), float(cell["pressure_msl"][k])
+            pm = pm / 100.0 if pm > 5000 else pm
+            d = (abs(tm - ta) + abs(pm - pa)) if ta is not None and pa is not None else 1e9
+            if best is None or d < best[0]:
+                best = (d, k, tm, pm)
+        _, k, tm, pm = best
+        ok = ta is not None and pa is not None and abs(tm - ta) <= 0.11 and abs(pm - pa) <= 0.11
+        bad += not ok
+        log.info("verificare grilă nativă +%02dh %s (celula %d la %.3f°N %.3f°E): T citit %.1f / Open-Meteo %s °C · "
+                 "presiune %.1f / %s hPa -> %s", h, n, int(g.idx[k]), g.lat[k], g.lon[k], tm, ta, pm, pa,
+                 "bun" if ok else "DIFERIT")
+    if bad:
+        raise RuntimeError("verificarea grilei native a picat la %d din %d orașe: rularea nu se publică" % (bad, len(names)))
+    return True
 
 
 def ext_ok(raw, tr):
@@ -927,6 +1092,11 @@ def update(force):
                 log.info("deja la zi: rularea %s, %d momente", run, len(steps))
                 return
     log.info("%s: rularea %s (%s), momente: %s", C["title"], run, "completă" if completed else "în curs", steps)
+    if C["grid"]["type"] == "native":
+        if verify_native(ref, avail[steps[0]][0], steps[0]) is None:
+            probe = read_vars(om_url(ref, avail[steps[0]][0], "main"), ["temperature_2m", "pressure_msl"], "main")
+            if not ext_ok(probe, tr):
+                raise RuntimeError("câmpurile citite de pe grila nativă nu trec verificarea de bun-simț: nu se publică")
     tmp = DATA + "_nou"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
@@ -968,7 +1138,7 @@ def update(force):
     write_meteograms(tmp, mg)
     meta = {"format": FORMAT, "model": MODEL, "run": run, "hours": steps, "pint": pint, "levels": LEVELS,
             "grid": {"w": CW, "h": CH, "lon0": LON0, "lat0": LAT0, "dlon": DLON, "dlat": DLAT},
-            "ua_step": UA_STEP, "mg": {"step": MG_STEP, "tile": MG_TILE},
+            "ua_step": UA_STEP, "mg": {"step": MG_STEP, "tile": MG_TILE}, "lipsa": LIPSA,
             "parts": ([{"to": EXT["from_h"] - 1, "name": "%s %s" % (C["title"], C["native"])},
                        {"to": steps[-1], "name": "%s %s" % (EXT["title"], EXT["native"])}] if ext_steps else []),
             "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}

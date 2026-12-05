@@ -125,7 +125,7 @@ body.embed .chips{padding:6px 10px}body.embed .chip{min-width:96px;padding:3px 8
 <header>
   <h1>Hărți meteo ICON-EU · România</h1>
   <a class="cmp" id="cmpLink" href="#">Comparare modele</a>
-  <div class="run">Model DWD ICON-EU (7 km), rafinat pe relieful comun ALADIN 2,3 km · rularea <b id="runlbl"></b> · prognoze +01h … +72h</div>
+  <div class="run">Model DWD ICON-EU (6,5 km, grila nativă), rafinat pe relieful comun ALADIN 2,3 km · rularea <b id="runlbl"></b> · prognoze +01h … +72h</div>
 </header>
 <main>
   <aside>
@@ -150,6 +150,7 @@ body.embed .chips{padding:6px 10px}body.embed .chip{min-width:96px;padding:3px 8
     <p class="note">Zoom cu rotița sau cu + / −. Localitățile, limitele de județ și apele apar pe măsură ce mărești. Treci cu mouse-ul = valoarea parametrului ales. Click dreapta = toate valorile din punct (Esc sau click închide).</p>
     <p class="note">Click pe hartă = meteograma punctului (evoluția pe 66 de ore). La hărțile de altitudine, liniile albe sunt izohipsele nivelului ales.</p>
     <p class="note">Date: <a href="https://www.dwd.de/opendata" target="_blank" rel="noopener">Deutscher Wetterdienst (DWD), ICON-EU</a>, prin <a href="https://open-meteo.com/en/docs/dwd-api" target="_blank" rel="noopener">Open-Meteo</a>. Palete de culori: Open-Meteo. Hartă: OpenFreeMap / OpenStreetMap. Relief: Mapterhorn. Ultima actualizare: <span id="upd"></span>.</p>
+    <p class="note">Din 30.11.2026 DWD publică ICON doar pe grila nativă a modelului (triunghiuri de ~6,5 km la ICON-EU, ~13 km la ICON global); valorile se citesc din celulele native și se interpolează liniar pe grila fină. Vizibilitatea nu mai e furnizată de DWD în noul flux, de aceea lipsește la ICON.</p>
     <p class="note"><b>Rafinare pe relief:</b> nu e o rulare nouă a modelului. Valorile modelului sunt aduse pe grila și relieful ALADIN 2,3 km, comune tuturor hărților: temperatura și punctul de rouă după altitudine, precipitațiile redistribuite spre versanții expuși vântului (cantitatea pe zonă rămâne a modelului), vântul întărit pe creste și slăbit în văi, norii joși și ceața după umezeala rezultată.</p>
   </aside>
   <section class="stage">
@@ -275,7 +276,7 @@ function satField(d){const n=W*H,o=new Float32Array(n);
 function colorIdx(sc,v){const b=sc.bp;let lo=0,hi=b.length-1;if(v<b[0])return 0;while(lo<hi){const m=(lo+hi+1)>>1;if(b[m]<=v)lo=m;else hi=m-1}return lo}
 const colorOf=(sc,v)=>sc.c[colorIdx(sc,v)];const NOCOL=[0,0,0,0];
 // scala și unitatea efective pentru variabila curentă (unele depind de interval/nivel/date)
-{const ok=VARS.filter(v=>v&&(!OBS||v.daily));VARS.length=0;VARS.push(...ok);
+{const LIPSA=(META&&META.lipsa)||[];const ok=VARS.filter(v=>v&&(!OBS||v.daily)&&!LIPSA.includes(v.id));VARS.length=0;VARS.push(...ok);
  if(OBS)VARS.unshift({id:'t',lab:'Temperatură 2 m',u:'°C',sc:OM.tm,leg:[-25,40],dec:1,obsH:'t'},{id:'w',lab:'Vânt (medie 10 min)',u:'km/h',sc:OM.w,dec:0,obsH:'w',arrows:'w'},
   {id:'g',lab:'Rafală',u:'km/h',sc:OM.w,dec:0,obsH:'g'},{id:'pr',lab:'Precipitații 1 h',u:'mm',sc:OM.pr,dec:1,obsH:'pr'})}
 // observații orare la stații: ce variabilă a modelului se compară cu ce mărime măsurată
@@ -624,7 +625,7 @@ function showTip(lon,lat,e){if(!lastData)return;if(OBS||cur.daily){const i=Math.
  const fx=(x,n)=>x.toFixed(n);
  const rows=[['t','Temperatură',fx(d.t[k],1)+' °C'],['td','Punct de rouă',fx(d.td[k],1)+' °C'],['ta','Resimțită',fx(d.ta[k],1)+' °C'],['rh','Umezeală',Math.round(d.rh[k])+'%'],
   ['pr','Precipitații ('+iv+' h)',fx(d.pr[k],1)+' mm'],['sn','Ninsoare ('+iv+' h)',fx(d.sn[k]*0.7,1)+' cm'],
-  ['w','Vânt',dirOf(d.u[k],d.v[k])+' '+Math.round(d.w[k])+' km/h'],['g','Rafale',Math.round(d.g[k])+' km/h'],['p','Presiune',fx(d.p[k],1)+' hPa'],['cape','CAPE',Math.round(d.cape[k])+' J/kg'],['vis','Vizibilitate',(d.vis[k]>=10000?Math.round(d.vis[k]/1000)+' km':Math.round(d.vis[k])+' m')],
+  ['w','Vânt',dirOf(d.u[k],d.v[k])+' '+Math.round(d.w[k])+' km/h'],['g','Rafale',Math.round(d.g[k])+' km/h'],['p','Presiune',fx(d.p[k],1)+' hPa'],['cape','CAPE',Math.round(d.cape[k])+' J/kg'],...(d.vis?[['vis','Vizibilitate',(d.vis[k]>=10000?Math.round(d.vis[k]/1000)+' km':Math.round(d.vis[k])+' m')]]:[]),
   ['c','Nori (jos/med/sus)',Math.round(d.c[k])+'% ('+Math.round(d.cl[k])+'/'+Math.round(d.cm[k])+'/'+Math.round(d.ch[k])+')'],['frz','Izoterma 0°C',Math.round(d.frz[k])+' m'],['thick','Grosime 500–1000',fx(d.thick[k],1)+' gpdam']];
  if(cur.acc&&cur.acc!=='pt')rows.unshift([cur.id,legTitle(),fmtv(lastField[k],cur)]);
  if(cur.acc==='pt')rows.unshift([cur.id,'Tip ('+intLabel()+')',['–','ploaie','lapoviță','ninsoare'][lastField[k]]]);
