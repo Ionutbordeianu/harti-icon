@@ -90,7 +90,7 @@ EXT = C.get("ext")
 S3_EXT = "https://openmeteo.s3.amazonaws.com/data_spatial/%s/" % EXT["src"] if EXT else None
 # variabile care pot lipsi la modelul de continuare: valoare de rezervă
 OPTIONAL = {"visibility": 24000.0, "cape": 0.0, "freezing_level_height": None}
-LEVELS = [1000, 925, 850, 700, 600, 500, 400, 300, 200] if C["ua"] else []
+LEVELS = [1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 200] if C["ua"] else []   # +950, 900, 800 hPa (07.12.2026): stratul limită mai bine rezolvat pentru CAPE/CIN/SRH (instabilitate.py); 975 hPa nu există în fluxul ICON-EU
 UA_STEP = C["ua_step"]
 MG_STEP, MG_TILE = 3, 16
 ACC_SRC = ["precipitation", "snowfall_water_equivalent"]
