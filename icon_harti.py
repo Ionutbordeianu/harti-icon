@@ -78,6 +78,10 @@ CFG = {
     },
 }
 C = CFG[MODEL]
+# stratul de zăpadă de pe sol (19.12.2026): Open-Meteo „snow_depth”, în metri, din model (ICON: H_SNOW; ECMWF: sd / densitatea zăpezii);
+# opțional: dacă lipsește dintr-un fișier, ora respectivă nu are câmpul (pagina îl arată lipsă, nu 0)
+C["surf"] = list(C["surf"]) + ["snow_depth"]
+SOFT = {"snow_depth"}
 S3 = "https://openmeteo.s3.amazonaws.com/data_spatial/%s/" % C["src"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -100,7 +104,7 @@ UA_SRC = {"t": "temperature", "z": "geopotential_height", "u": "wind_u_component
 STEP = {"t2m": 0.1, "rh2m": 1, "u10": 0.25, "v10": 0.25, "gust": 0.5, "mslp": 0.1,
         "prectot": 0.02, "lssnow": 0.02, "tcc": 5, "lcc": 5, "mcc": 5, "hcc": 5,
         "cape": 10, "vis": 100}
-STEP.update({"snc": 0.02, "fzra": 0.02})      # ninsoarea nouă (cm) și ploaia care îngheață (mm), 19.12.2026
+STEP.update({"snc": 0.02, "fzra": 0.02, "sd": 0.5})      # ninsoarea nouă (cm) și ploaia care îngheață (mm), 19.12.2026
 LIPSA = list(C.get("lipsa", []))          # câmpuri pe care modelul nu le mai dă: nu se scriu și nu se afișează
 for _k in LIPSA:
     STEP.pop(_k, None)
@@ -431,6 +435,9 @@ def read_vars(url, names, src="main"):
         except Exception:
             v = None
         if v is None:
+            if nm in SOFT:
+                out[nm] = None
+                continue
             if src == "ext" and nm in OPTIONAL:
                 out[nm] = None
                 continue
@@ -655,6 +662,8 @@ def write_hour(tmp, h, f):
     derive_precip_types(f)
     out = {"h": h, "f": {}}
     for name in STEP:
+        if name == "sd" and f.get("sd") is None:
+            continue
         k0, st, d = enc_field(f[name], STEP[name])
         out["f"][name] = {"k0": k0, "st": st, "p1": f["p1"], "p2": h, "d": d}
     write_js(os.path.join(tmp, "h%02d.js" % h), "ALARO_DATA", h, out)
@@ -983,6 +992,8 @@ def build_fields(raw, acc, p1, h, tr, first):
     p = raw["pressure_msl"]
     f["mslp"] = (p / 100.0 if float(np.median(p)) > 5000 else p).astype(np.float32)   # ECMWF dă Pa, ICON hPa
     f["cape"] = np.clip(raw["cape"], 0, None)
+    if raw.get("snow_depth") is not None:     # m → cm, valoarea modelului interpolată pe grila fină (fără corecție de relief)
+        f["sd"] = np.clip(np.asarray(raw["snow_depth"], np.float64) * 100.0, 0, None).astype(np.float32)
     ks = [k for k in acc if p1 < k <= h]
     P = np.clip(sum(acc[k]["precipitation"] for k in ks), 0, None)
     S = np.clip(sum(acc[k]["snowfall_water_equivalent"] for k in ks), 0, None)
