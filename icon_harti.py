@@ -89,7 +89,9 @@ FORMAT = "aladin1"                 # același format de date ca la ALADIN (pagin
 WORKERS = C["workers"]
 
 LON0, LAT0, DLON, DLAT, CW, CH = C["out"]
-STEPS = list(range(1, 13)) + list(range(15, 49, 3)) + list(range(54, C["max_h"] + 1, 6))
+# 20.12.2026: din oră în oră până la +48 h (sursa le are; înainte din 3 în 3 ore după +12 h, iar în Comparare
+# modele harta sărea câte 3 ore față de modelele IMGW, care sunt orare)
+STEPS = list(range(1, 49)) + list(range(54, C["max_h"] + 1, 6))
 EXT = C.get("ext")
 S3_EXT = "https://openmeteo.s3.amazonaws.com/data_spatial/%s/" % EXT["src"] if EXT else None
 # variabile care pot lipsi la modelul de continuare: valoare de rezervă
